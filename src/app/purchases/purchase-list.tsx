@@ -3,6 +3,7 @@
 import { useMemo, useState } from "react";
 import { formatDateTime } from "@/lib/format";
 import { Money, Badge } from "@/components/ui";
+import { WaIcon } from "@/components/whatsapp";
 import { PurchaseModal } from "./purchase-modal";
 import { type ListPurchase, type ProductOpt } from "./edit-purchase-form";
 
@@ -24,7 +25,7 @@ export function PurchaseList({
 }) {
   const [query, setQuery] = useState("");
   const [supplierFilter, setSupplierFilter] = useState("");
-  const [openId, setOpenId] = useState<string | null>(null);
+  const [open, setOpen] = useState<{ id: string; recon: boolean } | null>(null);
 
   const filtered = useMemo(() => {
     const q = lc(query.trim());
@@ -44,7 +45,7 @@ export function PurchaseList({
   }, [purchases, query, supplierFilter]);
 
   // Açık alış silinince (liste tazelenince) bulunamaz → modal kendiliğinden kapanır.
-  const openPurchase = openId ? purchases.find((p) => p.id === openId) ?? null : null;
+  const openPurchase = open ? purchases.find((p) => p.id === open.id) ?? null : null;
 
   return (
     <section className="rounded-card border border-line bg-surface shadow-[0_1px_2px_rgba(31,26,22,0.04),0_8px_24px_-12px_rgba(31,26,22,0.08)]">
@@ -83,12 +84,12 @@ export function PurchaseList({
       ) : (
         <ul className="divide-y divide-line">
           {filtered.map((p) => (
-            <li key={p.id} className="cv-row">
+            <li key={p.id} className="cv-row flex items-stretch">
               {/* Satıra tıklayınca detay modal'da açılır */}
               <button
                 type="button"
-                onClick={() => setOpenId(p.id)}
-                className="flex w-full items-center gap-3 px-4 py-3 text-left transition-colors hover:bg-surface-2 sm:px-5 sm:py-3.5"
+                onClick={() => setOpen({ id: p.id, recon: false })}
+                className="flex min-w-0 flex-1 items-center gap-3 py-3 pl-4 pr-2 text-left transition-colors hover:bg-surface-2 sm:py-3.5 sm:pl-5"
               >
                 {/* Mobilde iki satır (ad / detay), geniş ekranda tek satır */}
                 <span className="min-w-0 flex-1 sm:flex sm:items-center sm:gap-3">
@@ -104,6 +105,16 @@ export function PurchaseList({
                   ›
                 </span>
               </button>
+              {/* Yalnızca bu alışın mutabakatı — detaya girmeden tek dokunuş */}
+              <button
+                type="button"
+                onClick={() => setOpen({ id: p.id, recon: true })}
+                title="Bu alışın mutabakatını WhatsApp'tan gönder"
+                aria-label={`${p.supplierName} alışının mutabakatını gönder`}
+                className="flex w-12 shrink-0 items-center justify-center text-[#128C7E] transition-colors hover:bg-[#25D366]/10 sm:w-14"
+              >
+                <WaIcon />
+              </button>
             </li>
           ))}
         </ul>
@@ -115,7 +126,8 @@ export function PurchaseList({
           suppliers={suppliers}
           products={products}
           catalog={catalog}
-          onClose={() => setOpenId(null)}
+          startReconciling={open?.recon}
+          onClose={() => setOpen(null)}
         />
       )}
     </section>

@@ -19,7 +19,8 @@ export default async function PurchasesPage() {
     suppliersQuery,
     prisma.purchase.findMany({
       where: { deletedAt: null },
-      orderBy: { date: "desc" },
+      // En yeni üstte; aynı tarihli alışlarda son girilen önce.
+      orderBy: [{ date: "desc" }, { createdAt: "desc" }],
       take: 30,
       include: {
         supplier: true,

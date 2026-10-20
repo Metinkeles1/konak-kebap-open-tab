@@ -20,16 +20,19 @@ export function PurchaseModal({
   suppliers,
   products,
   catalog,
+  startReconciling = false,
   onClose,
 }: {
   purchase: ListPurchase;
   suppliers: { id: string; name: string }[];
   products: ProductOpt[];
   catalog: Record<string, ProductOpt[]>;
+  /** Listedeki WhatsApp düğmesinden açıldıysa doğrudan bu alışın mutabakatı görünür. */
+  startReconciling?: boolean;
   onClose: () => void;
 }) {
   const [editing, setEditing] = useState(false);
-  const [reconciling, setReconciling] = useState(false);
+  const [reconciling, setReconciling] = useState(startReconciling);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [pending, startTransition] = useTransition();
   // KDV kalem bazında: orana göre döküm (dondurulmuş tutarlarla).
@@ -74,7 +77,8 @@ export function PurchaseModal({
       ) : reconciling ? (
         <ReconciliationPanel
           source={{ type: "purchase", purchaseId: purchase.id }}
-          onClose={() => setReconciling(false)}
+          // Listeden doğrudan mutabakata gelindiyse "Kapat" pencereyi kapatır.
+          onClose={startReconciling ? onClose : () => setReconciling(false)}
         />
       ) : (
         <div className="space-y-5">
@@ -167,7 +171,7 @@ export function PurchaseModal({
               onClick={() => setReconciling(true)}
               className="rounded-lg border border-[#25D366]/40 bg-[#25D366]/10 px-3 py-1.5 text-xs font-medium text-[#128C7E] transition-colors hover:bg-[#25D366]/20"
             >
-              WhatsApp mutabakat
+              Bu alışın mutabakatını gönder
             </button>
             <Link
               href={`/suppliers/${purchase.supplierId}`}

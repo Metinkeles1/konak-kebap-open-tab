@@ -35,14 +35,33 @@ export type PurchaseReconciliation = {
   balanceNow: number;
 };
 
+export type ReconMovement = {
+  date: string;
+  label: string;
+  documentNo: string | null;
+  amount: number; // kuruş; + alış, − ödeme
+};
+
+/** Mutabakat dönemi: [from, to) — sınırlar istemcide yerel gün başına göre hesaplanır. */
+export type ReconPeriod = { from: string; to: string }; // ISO
+
 export type BalanceReconciliation = {
   kind: "balance";
   supplierName: string;
   supplierPhone: string | null;
   balanceNow: number;
   asOf: string; // ISO — bakiyenin hesaplandığı an
-  /** Son hareketler (eskiden yeniye). */
-  recent: { date: string; label: string; documentNo: string | null; amount: number }[];
+  /** Dönem seçiliyse dolu; yoksa mesaj son hareketleri gösterir. */
+  period: ReconPeriod | null;
+  /** Dönem başındaki devir bakiyesi (dönem yoksa ilk listelenen hareketten önceki). */
+  openingBalance: number;
+  /** Dönem sonundaki bakiye (dönem yoksa bugünkü). */
+  closingBalance: number;
+  /** Listelenen hareketlerin alış / ödeme toplamları (ödeme pozitif). */
+  purchaseTotal: number;
+  paymentTotal: number;
+  /** Listelenen hareketler (eskiden yeniye). */
+  movements: ReconMovement[];
 };
 
 type Txn = { id: string; date: Date; kind: "purchase" | "payment"; amount: number; documentNo: string | null };
@@ -144,6 +163,7 @@ export async function getPurchaseReconciliation(
 
 export async function getBalanceReconciliation(
   supplierId: string,
+  period?: ReconPeriod | null,
   recentCount = 5,
 ): Promise<BalanceReconciliation | null> {
   const supplier = await prisma.supplier.findFirst({
@@ -153,9 +173,25 @@ export async function getBalanceReconciliation(
   if (!supplier) return null;
 
   const txns = await loadSupplierTxns(supplierId);
-  const balanceNow =
-    supplier.openingBalance +
-    txns.reduce((s, t) => s + (t.kind === "purchase" ? t.amount : -t.amount), 0);
+  const signed = (t: Txn) => (t.kind === "purchase" ? t.amount : -t.amount);
+  const balanceNow = supplier.openingBalance + txns.reduce((s, t) => s + signed(t), 0);
+
+  // Dönem varsa: öncesi devir, içi listelenir. Yoksa son N hareket.
+  let before: Txn[];
+  let shown: Txn[];
+  if (period) {
+    const from = new Date(period.from).getTime();
+    const to = new Date(period.to).getTime();
+    before = txns.filter((t) => t.date.getTime() < from);
+    shown = txns.filter((t) => t.date.getTime() >= from && t.date.getTime() < to);
+  } else {
+    const cut = Math.max(0, txns.length - recentCount);
+    before = txns.slice(0, cut);
+    shown = txns.slice(cut);
+  }
+  const openingBalance = supplier.openingBalance + before.reduce((s, t) => s + signed(t), 0);
+  const purchaseTotal = shown.reduce((s, t) => s + (t.kind === "purchase" ? t.amount : 0), 0);
+  const paymentTotal = shown.reduce((s, t) => s + (t.kind === "payment" ? t.amount : 0), 0);
 
   return {
     kind: "balance",
@@ -163,11 +199,16 @@ export async function getBalanceReconciliation(
     supplierPhone: supplier.phone,
     balanceNow,
     asOf: new Date().toISOString(),
-    recent: txns.slice(-recentCount).map((t) => ({
+    period: period ?? null,
+    openingBalance,
+    closingBalance: openingBalance + purchaseTotal - paymentTotal,
+    purchaseTotal,
+    paymentTotal,
+    movements: shown.map((t) => ({
       date: t.date.toISOString(),
       label: t.kind === "purchase" ? "Alış" : "Ödeme",
       documentNo: t.documentNo,
-      amount: t.kind === "purchase" ? t.amount : -t.amount,
+      amount: signed(t),
     })),
   };
 }

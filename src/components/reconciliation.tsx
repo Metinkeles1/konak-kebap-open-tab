@@ -1,17 +1,25 @@
 "use client";
 
 // WhatsApp cari mutabakat — alış sonrası (kalemler + önceki bakiye → güncel borç)
-// ya da genel bakiye (son hareketler + bugünkü borç). Mesaj önizlenir, istenirse
-// düzenlenir, tek tuşla toptancının WhatsApp sohbetine gönderilir.
+// ya da genel bakiye (son hareketler ya da seçilen dönemin hesap özeti). Mesaj
+// önizlenir, istenirse düzenlenir, tek tuşla toptancının WhatsApp sohbetine gönderilir.
 import { useEffect, useState } from "react";
 import { loadBalanceReconciliation, loadPurchaseReconciliation } from "@/app/actions";
 import { formatKurus } from "@/lib/money";
-import type { BalanceReconciliation, PurchaseReconciliation } from "@/lib/reconciliation";
+import { formatDate } from "@/lib/format";
+import type {
+  BalanceReconciliation,
+  PurchaseReconciliation,
+  ReconPeriod,
+} from "@/lib/reconciliation";
 import { Modal } from "@/components/modal";
+import { inputClass } from "@/components/ui";
 import {
   buildBalanceReconText,
   buildPurchaseReconText,
+  periodEndDay,
   waPhone,
+  WaIcon,
   WhatsAppButton,
 } from "@/components/whatsapp";
 
@@ -23,6 +31,50 @@ type Data = PurchaseReconciliation | BalanceReconciliation;
 
 function balanceText(k: number) {
   return k < 0 ? `${formatKurus(-k)} alacak` : formatKurus(k);
+}
+
+// --- Dönem seçimi (yalnız genel bakiye mutabakatında) ---
+type Preset = "recent" | "thisMonth" | "lastMonth" | "custom";
+
+const PRESETS: { key: Preset; label: string }[] = [
+  { key: "recent", label: "Son hareketler" },
+  { key: "thisMonth", label: "Bu ay" },
+  { key: "lastMonth", label: "Geçen ay" },
+  { key: "custom", label: "Tarih seç" },
+];
+
+// <input type="date"> değeri (yerel gün, "yyyy-aa-gg").
+function ymd(d: Date) {
+  const p = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+}
+
+function dayStart(value: string): Date | null {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
+  return m ? new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3])) : null;
+}
+
+// Sınırlar yerel (telefonun) gün başına göre: [from, to).
+// null = dönem yok (son hareketler), undefined = özel aralık eksik/ters.
+function presetPeriod(preset: Preset, from: string, to: string): ReconPeriod | null | undefined {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = now.getMonth();
+  switch (preset) {
+    case "recent":
+      return null;
+    case "thisMonth":
+      return { from: new Date(y, m, 1).toISOString(), to: new Date(y, m + 1, 1).toISOString() };
+    case "lastMonth":
+      return { from: new Date(y, m - 1, 1).toISOString(), to: new Date(y, m, 1).toISOString() };
+    case "custom": {
+      const f = dayStart(from);
+      const t = dayStart(to);
+      if (!f || !t || f > t) return undefined;
+      const end = new Date(t.getFullYear(), t.getMonth(), t.getDate() + 1);
+      return { from: f.toISOString(), to: end.toISOString() };
+    }
+  }
 }
 
 function Figure({ label, value, strong }: { label: string; value: string; strong?: boolean }) {
@@ -52,15 +104,34 @@ export function ReconciliationPanel({
   const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
 
+  const [preset, setPreset] = useState<Preset>("recent");
+  const [customFrom, setCustomFrom] = useState(() => {
+    const n = new Date();
+    return ymd(new Date(n.getFullYear(), n.getMonth(), 1));
+  });
+  const [customTo, setCustomTo] = useState(() => ymd(new Date()));
+  const period = source.type === "balance" ? presetPeriod(preset, customFrom, customTo) : null;
+  const periodKey =
+    period === undefined ? "invalid" : period ? `${period.from}|${period.to}` : "recent";
+
+  // Dönem değişince eski önizleme silinir; yeni veri gelene dek iskelet görünür.
+  // (Düzenlenmiş mesaj da yeni döneme göre yeniden üretilir.)
+  function changePeriod(apply: () => void) {
+    apply();
+    setData(null);
+    setError(null);
+  }
+
   const sourceKey = source.type === "purchase" ? source.purchaseId : source.supplierId;
   useEffect(() => {
+    if (period === undefined) return; // özel aralık eksik/ters — düzeltilmesi beklenir
     let alive = true;
     (async () => {
       try {
         const d =
           source.type === "purchase"
             ? await loadPurchaseReconciliation(source.purchaseId)
-            : await loadBalanceReconciliation(source.supplierId);
+            : await loadBalanceReconciliation(source.supplierId, period);
         if (!alive) return;
         if (!d) return setError("Kayıt bulunamadı (silinmiş olabilir).");
         setData(d);
@@ -74,7 +145,7 @@ export function ReconciliationPanel({
     };
     // source nesnesi her render'da yeni olabilir; kimlik değişince yeniden yükle.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [source.type, sourceKey]);
+  }, [source.type, sourceKey, periodKey]);
 
   async function copy() {
     try {
@@ -94,7 +165,58 @@ export function ReconciliationPanel({
         </p>
       )}
 
-      {error ? (
+      {source.type === "balance" && (
+        <div className="space-y-2">
+          <div className="flex flex-wrap gap-1.5" role="group" aria-label="Mutabakat dönemi">
+            {PRESETS.map((p) => (
+              <button
+                key={p.key}
+                type="button"
+                onClick={() => p.key !== preset && changePeriod(() => setPreset(p.key))}
+                aria-pressed={preset === p.key}
+                className={`rounded-full border px-3 py-1.5 text-sm font-medium transition-colors ${
+                  preset === p.key
+                    ? "border-ember bg-ember text-white"
+                    : "border-line bg-surface text-ink hover:bg-surface-2"
+                }`}
+              >
+                {p.label}
+              </button>
+            ))}
+          </div>
+          {preset === "custom" && (
+            <div className="grid grid-cols-2 gap-2">
+              <label className="flex flex-col gap-1 text-[11px] font-medium uppercase tracking-wider text-muted">
+                Başlangıç
+                <input
+                  type="date"
+                  value={customFrom}
+                  max={customTo || undefined}
+                  onChange={(e) => changePeriod(() => setCustomFrom(e.target.value))}
+                  className={inputClass}
+                />
+              </label>
+              <label className="flex flex-col gap-1 text-[11px] font-medium uppercase tracking-wider text-muted">
+                Bitiş
+                <input
+                  type="date"
+                  value={customTo}
+                  min={customFrom || undefined}
+                  onChange={(e) => changePeriod(() => setCustomTo(e.target.value))}
+                  className={inputClass}
+                />
+              </label>
+            </div>
+          )}
+          {period === undefined && (
+            <p className="text-xs text-debt">
+              Geçerli bir başlangıç ve bitiş tarihi seç (başlangıç bitişten sonra olamaz).
+            </p>
+          )}
+        </div>
+      )}
+
+      {period === undefined ? null : error ? (
         <p className="rounded-lg border border-debt/20 bg-debt-soft px-3 py-2.5 text-sm text-debt">
           {error}
         </p>
@@ -111,6 +233,19 @@ export function ReconciliationPanel({
                 <Figure label="Önceki bakiye" value={balanceText(data.balanceBefore)} />
                 <Figure label="Bu alış" value={`+${formatKurus(data.total)}`} />
                 <Figure label="Toplam borç" value={balanceText(data.balanceAfter)} strong />
+              </>
+            ) : data.period ? (
+              <>
+                <Figure label="Devir" value={balanceText(data.openingBalance)} />
+                <Figure
+                  label="Alış / Ödeme"
+                  value={`+${formatKurus(data.purchaseTotal)} / −${formatKurus(data.paymentTotal)}`}
+                />
+                <Figure
+                  label={`${formatDate(periodEndDay(data.period.to, data.asOf))} bakiye`}
+                  value={balanceText(data.closingBalance)}
+                  strong
+                />
               </>
             ) : (
               <Figure label="Güncel borç" value={balanceText(data.balanceNow)} strong />
@@ -209,6 +344,41 @@ export function BalanceReconButton({
       {open && (
         <ReconciliationDialog
           source={{ type: "balance", supplierId }}
+          supplierName={supplierName}
+          onClose={() => setOpen(false)}
+        />
+      )}
+    </>
+  );
+}
+
+/** Cari ekstredeki alış satırı: dokununca yalnızca o alışın mutabakatı açılır. */
+export function PurchaseReconButton({
+  purchaseId,
+  supplierName,
+  label,
+}: {
+  purchaseId: string;
+  supplierName: string;
+  label: string;
+}) {
+  const [open, setOpen] = useState(false);
+  return (
+    <>
+      <button
+        type="button"
+        onClick={() => setOpen(true)}
+        title="Bu alışın mutabakatını WhatsApp'tan gönder"
+        className="-mx-1.5 -my-1 inline-flex items-center gap-1.5 rounded-md px-1.5 py-1 font-medium text-ink transition-colors hover:bg-[#25D366]/10 hover:text-[#128C7E] active:bg-[#25D366]/10"
+      >
+        {label}
+        <span className="text-[#128C7E]">
+          <WaIcon />
+        </span>
+      </button>
+      {open && (
+        <ReconciliationDialog
+          source={{ type: "purchase", purchaseId }}
           supplierName={supplierName}
           onClose={() => setOpen(false)}
         />

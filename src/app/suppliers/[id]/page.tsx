@@ -12,7 +12,7 @@ import {
 import { PageHeader, Card, Stat, Badge, inputClass } from "@/components/ui";
 import { SubmitButton, DeleteButton } from "@/components/form";
 import { PaymentDialog } from "@/components/payment-dialog";
-import { BalanceReconButton } from "@/components/reconciliation";
+import { BalanceReconButton, PurchaseReconButton } from "@/components/reconciliation";
 
 type Entry = {
   key: string;
@@ -145,7 +145,9 @@ export default async function SupplierDetailPage({
 
   // Uzun ekstrede yalnızca son hareketleri göster; öncekiler tek "devreden" satırında özetlenir.
   const hiddenCount = showAll ? 0 : Math.max(0, entries.length - RECENT_LIMIT);
-  const visibleEntries = entries.slice(hiddenCount);
+  // Bakiye eskiden yeniye yürür ama ekran en yeniyi üstte gösterir (aşağı kaydırmadan
+  // son alış görünsün); devreden satırı bu yüzden listenin en altındadır.
+  const visibleEntries = entries.slice(hiddenCount).reverse();
   const carriedBalance = hiddenCount > 0 ? entries[hiddenCount - 1].balance : 0;
 
   return (
@@ -225,27 +227,6 @@ export default async function SupplierDetailPage({
                 <span />
               </div>
               <ul className="divide-y divide-line">
-                {hiddenCount > 0 && (
-                  <li className={`${LEDGER_ROW} bg-surface-2/60`}>
-                    <span className="hidden text-muted md:block">—</span>
-                    <span className="col-start-1 row-span-2 row-start-1 md:col-start-auto md:row-span-1 md:row-start-auto">
-                      <Link
-                        href={`/suppliers/${id}?tum=1`}
-                        scroll={false}
-                        className="font-medium text-ink-soft hover:text-ember"
-                      >
-                        Önceki {hiddenCount} hareket
-                      </Link>
-                      <p className="mt-0.5 text-xs text-muted">Devreden bakiye</p>
-                    </span>
-                    <span className="hidden md:block" />
-                    <span className="hidden md:block" />
-                    <span className={`nums col-start-2 row-span-2 row-start-1 self-center text-right font-semibold md:col-start-auto md:row-span-1 md:row-start-auto md:self-auto ${balanceTone(carriedBalance)}`}>
-                      {formatKurus(carriedBalance)}
-                    </span>
-                    <span className="hidden md:block" />
-                  </li>
-                )}
                 {visibleEntries.map((e) => (
                   <li key={e.key} className={`${LEDGER_ROW} hover:bg-surface-2`}>
                     <span className="nums col-start-1 row-start-1 whitespace-nowrap text-[11px] text-muted md:col-start-auto md:row-start-auto md:text-sm">
@@ -257,7 +238,15 @@ export default async function SupplierDetailPage({
                     </span>
                     <span className="col-start-1 row-start-2 min-w-0 md:col-start-auto md:row-start-auto">
                       <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                        <span className="font-medium text-ink">{e.desc}</span>
+                        {e.kind === "purchase" && e.del ? (
+                          <PurchaseReconButton
+                            purchaseId={e.del.id}
+                            supplierName={supplier.name}
+                            label={e.desc}
+                          />
+                        ) : (
+                          <span className="font-medium text-ink">{e.desc}</span>
+                        )}
                         {e.documentNo && <Badge>{e.documentNo}</Badge>}
                         {e.kind === "opening" && <Badge tone="ember">devir</Badge>}
                       </span>
@@ -301,6 +290,27 @@ export default async function SupplierDetailPage({
                     </span>
                   </li>
                 ))}
+                {hiddenCount > 0 && (
+                  <li className={`${LEDGER_ROW} bg-surface-2/60`}>
+                    <span className="hidden text-muted md:block">—</span>
+                    <span className="col-start-1 row-span-2 row-start-1 md:col-start-auto md:row-span-1 md:row-start-auto">
+                      <Link
+                        href={`/suppliers/${id}?tum=1`}
+                        scroll={false}
+                        className="font-medium text-ink-soft hover:text-ember"
+                      >
+                        Önceki {hiddenCount} hareket
+                      </Link>
+                      <p className="mt-0.5 text-xs text-muted">Devreden bakiye</p>
+                    </span>
+                    <span className="hidden md:block" />
+                    <span className="hidden md:block" />
+                    <span className={`nums col-start-2 row-span-2 row-start-1 self-center text-right font-semibold md:col-start-auto md:row-span-1 md:row-start-auto md:self-auto ${balanceTone(carriedBalance)}`}>
+                      {formatKurus(carriedBalance)}
+                    </span>
+                    <span className="hidden md:block" />
+                  </li>
+                )}
               </ul>
             </div>
           )}

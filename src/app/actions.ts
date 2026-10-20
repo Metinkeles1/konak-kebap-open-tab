@@ -5,7 +5,11 @@ import { ZodError } from "zod";
 import { prisma } from "@/lib/prisma";
 import { tlToKurus } from "@/lib/money";
 import { commonVatRate, lineVat, normVatRate } from "@/lib/vat";
-import { getPurchaseReconciliation, getBalanceReconciliation } from "@/lib/reconciliation";
+import {
+  getPurchaseReconciliation,
+  getBalanceReconciliation,
+  type ReconPeriod,
+} from "@/lib/reconciliation";
 import {
   supplierCreateSchema,
   paymentCreateSchema,
@@ -836,8 +840,15 @@ export async function loadPurchaseReconciliation(purchaseId: string) {
   return getPurchaseReconciliation(purchaseId);
 }
 
-export async function loadBalanceReconciliation(supplierId: string) {
-  return getBalanceReconciliation(supplierId);
+export async function loadBalanceReconciliation(supplierId: string, period?: ReconPeriod | null) {
+  // İstemciden gelen sınırlar geçersizse (ya da ters sıralıysa) dönem yok sayılır.
+  const from = period ? new Date(period.from).getTime() : NaN;
+  const to = period ? new Date(period.to).getTime() : NaN;
+  const valid = Number.isFinite(from) && Number.isFinite(to) && from < to;
+  return getBalanceReconciliation(
+    supplierId,
+    valid ? { from: new Date(from).toISOString(), to: new Date(to).toISOString() } : null,
+  );
 }
 
 // --- Kullanıcıya hata gösteren işlemler -------------------------------------
