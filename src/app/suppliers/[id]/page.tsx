@@ -11,7 +11,13 @@ import {
 } from "@/app/actions";
 import { PageHeader, Card, Stat, Badge, inputClass } from "@/components/ui";
 import { SubmitButton, DeleteButton } from "@/components/form";
-import { PaymentDialog } from "@/components/payment-dialog";
+import {
+  PaymentProvider,
+  PaymentButton,
+  PayPurchaseButton,
+  type OpenPurchase,
+} from "@/components/payment-dialog";
+import { settlePurchases } from "@/lib/settlement";
 import { BalanceReconButton, PurchaseReconButton } from "@/components/reconciliation";
 
 type Entry = {
@@ -21,6 +27,7 @@ type Entry = {
   desc: string;
   sub?: string;
   documentNo?: string | null;
+  settled?: { paid: number; remaining: number }; // yalnızca alışlarda
   debit: number; // borç (+)
   credit: number; // alacak (−)
   balance: number; // yürüyen bakiye
@@ -61,6 +68,7 @@ export default async function SupplierDetailPage({
     prisma.payment.findMany({
       where: { supplierId: id, deletedAt: null },
       orderBy: { date: "asc" },
+      include: { allocations: { select: { purchaseId: true, amount: true } } },
     }),
     prisma.product.findMany({
       where: { defaultSupplierId: id, deletedAt: null },
@@ -84,6 +92,30 @@ export default async function SupplierDetailPage({
     totalPaid,
     balance: supplier.openingBalance + totalPurchased - totalPaid,
   };
+
+  // --- Hangi alış kapandı, hangisinin ne kadarı açık ---
+  const settlement = settlePurchases({
+    openingBalance: supplier.openingBalance,
+    purchases: purchases.map((p) => ({
+      id: p.id,
+      date: p.date,
+      total: p.items.reduce((s, i) => s + i.lineTotal, 0) + p.vatAmount,
+    })),
+    payments,
+  });
+  const openPurchases: OpenPurchase[] = purchases.flatMap((p) => {
+    const s = settlement.get(p.id);
+    if (!s || s.remaining <= 0) return [];
+    return [{
+      id: p.id,
+      date: p.date.toISOString(),
+      documentNo: p.documentNo,
+      summary: p.items.map((i) => i.package.product.name).join(", "),
+      total: s.total,
+      remaining: s.remaining,
+    }];
+  });
+  const purchaseById = new Map(purchases.map((p) => [p.id, p]));
 
   // --- Cari ekstre: açılış + alış (+) + ödeme (−), kronolojik, yürüyen bakiyeli ---
   const txns = [
@@ -109,7 +141,19 @@ export default async function SupplierDetailPage({
       kind: "payment" as const,
       amount: p.amount,
       documentNo: null as string | null,
-      sub: p.method ?? undefined,
+      // Belirli alış(lar) için yapıldıysa hangileri olduğu da yazılır.
+      sub:
+        [
+          p.method,
+          p.allocations
+            .flatMap((a) => {
+              const target = purchaseById.get(a.purchaseId);
+              return target ? [target.documentNo ?? formatDate(target.date)] : [];
+            })
+            .join(", "),
+        ]
+          .filter(Boolean)
+          .join(" · ") || undefined,
       id: p.id,
     })),
   ].sort((a, b) => a.date.getTime() - b.date.getTime() || (a.kind === "purchase" ? -1 : 1));
@@ -136,6 +180,7 @@ export default async function SupplierDetailPage({
       desc: t.kind === "purchase" ? "Alış" : "Ödeme",
       sub: t.sub,
       documentNo: t.documentNo,
+      settled: t.kind === "purchase" ? settlement.get(t.id) : undefined,
       debit: t.kind === "purchase" ? t.amount : 0,
       credit: t.kind === "payment" ? t.amount : 0,
       balance: running,
@@ -151,7 +196,12 @@ export default async function SupplierDetailPage({
   const carriedBalance = hiddenCount > 0 ? entries[hiddenCount - 1].balance : 0;
 
   return (
-    <>
+    <PaymentProvider
+      supplierId={id}
+      supplierName={supplier.name}
+      balance={balance.balance}
+      openPurchases={openPurchases}
+    >
       <Link
         href="/suppliers"
         className="mb-4 inline-flex items-center gap-1 text-sm text-muted transition-colors hover:text-ember"
@@ -174,7 +224,7 @@ export default async function SupplierDetailPage({
               )}
             </span>
             <BalanceReconButton supplierId={id} supplierName={supplier.name} />
-            <PaymentDialog supplierId={id} supplierName={supplier.name} balance={balance.balance} />
+            <PaymentButton />
           </div>
         }
       />
@@ -249,6 +299,17 @@ export default async function SupplierDetailPage({
                         )}
                         {e.documentNo && <Badge>{e.documentNo}</Badge>}
                         {e.kind === "opening" && <Badge tone="ember">devir</Badge>}
+                        {e.settled &&
+                          (e.settled.remaining <= 0 ? (
+                            <Badge tone="credit">Ödendi</Badge>
+                          ) : e.settled.paid > 0 ? (
+                            <Badge tone="ember">Kalan {formatKurus(e.settled.remaining)}</Badge>
+                          ) : (
+                            <Badge tone="debt">Ödenmedi</Badge>
+                          ))}
+                        {e.settled && e.settled.remaining > 0 && e.del && (
+                          <PayPurchaseButton purchaseId={e.del.id} />
+                        )}
                       </span>
                       {e.sub && <p className="mt-0.5 line-clamp-2 text-xs text-muted md:line-clamp-none">{e.sub}</p>}
                     </span>
@@ -361,6 +422,6 @@ export default async function SupplierDetailPage({
           </Card>
         )}
       </div>
-    </>
+    </PaymentProvider>
   );
 }

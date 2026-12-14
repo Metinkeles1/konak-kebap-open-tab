@@ -116,7 +116,8 @@ model Purchase {
   updatedAt  DateTime  @updatedAt
   deletedAt  DateTime? // soft delete (iptal/yanlış giriş)
 
-  items PurchaseItem[]
+  items       PurchaseItem[]
+  allocations PaymentAllocation[] // bu alış için yapılan ödemeler
 
   @@index([supplierId])
   @@index([date])
@@ -153,9 +154,28 @@ model Payment {
   updatedAt  DateTime       @updatedAt
   deletedAt  DateTime? // soft delete
 
+  allocations PaymentAllocation[] // boşsa genel ödeme
+
   @@index([supplierId])
   @@index([date])
   @@index([deletedAt])
+}
+
+/// Ödemenin belirli bir alışa ayrılan kısmı ("bu 3.000 ₺ şu alış için").
+/// Kaydı olmayan ödeme (ya da artan kısmı) genel ödemedir: en eski borçtan düşer.
+/// Cari bakiyeyi ETKİLEMEZ; yalnızca hangi alışın kapandığını belirler
+/// (bkz. src/lib/settlement.ts). Silinen ödeme/alışın kaydı hesapta yok sayılır.
+model PaymentAllocation {
+  id         String   @id @default(cuid())
+  payment    Payment  @relation(fields: [paymentId], references: [id], onDelete: Cascade)
+  paymentId  String
+  purchase   Purchase @relation(fields: [purchaseId], references: [id], onDelete: Cascade)
+  purchaseId String
+  amount     Int // kuruş
+  createdAt  DateTime @default(now())
+
+  @@unique([paymentId, purchaseId])
+  @@index([purchaseId])
 }
 
 /// Bir alış biriminin fiyat değişim geçmişi.

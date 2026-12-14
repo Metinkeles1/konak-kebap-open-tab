@@ -46,12 +46,16 @@ adapter `@prisma/adapter-pg`) · Neon Postgres · Zod 4 · Tailwind 4.
   toplamı (cari bakiye bunu kullanır); `Purchase.vatRate` yalnızca tüm kalemler aynı
   orandaysa dolu. Alışta satırda değiştirilen oran ürüne de yazılır. Hesaplar yalnızca
   [src/lib/vat.ts](src/lib/vat.ts) üzerinden.
+- **Ödeme ↔ alış eşleştirme:** `PaymentAllocation` ödemenin hangi alış için yapıldığını
+  tutar; cari bakiyeyi etkilemez. Ayrılmamış ödeme önce devirden, sonra en eski alıştan
+  düşer. Alışın kalan borcu DB'de TUTULMAZ, yalnızca [src/lib/settlement.ts](src/lib/settlement.ts)
+  ile hesaplanır. Ödeme oluşturma tek yerden: [src/lib/payments.ts](src/lib/payments.ts).
 - **Girdi doğrulama:** Zod şemaları [src/lib/validations.ts](src/lib/validations.ts) içinde.
 - Import alias `@/*` → `src/*`.
 
 ## Harita
 - `prisma/schema.prisma` — veri modeli (Supplier, Product, ProductPackage,
-  Purchase, PurchaseItem, Payment, PriceHistory). Generated client `src/generated/prisma` (gitignore).
+  Purchase, PurchaseItem, Payment, PaymentAllocation, PriceHistory). Generated client `src/generated/prisma` (gitignore).
 - `src/lib/` — `prisma` (client), `money`, `balance` (cari hesap), `api`, `validations`.
 - `src/app/api/` — route handler'lar. `src/app/` — sayfalar.
 

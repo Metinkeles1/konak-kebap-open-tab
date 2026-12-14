@@ -4,6 +4,7 @@ import { revalidatePath } from "next/cache";
 import { ZodError } from "zod";
 import { prisma } from "@/lib/prisma";
 import { tlToKurus } from "@/lib/money";
+import { createAllocatedPayment } from "@/lib/payments";
 import { commonVatRate, lineVat, normVatRate } from "@/lib/vat";
 import {
   getPurchaseReconciliation,
@@ -12,7 +13,7 @@ import {
 } from "@/lib/reconciliation";
 import {
   supplierCreateSchema,
-  paymentCreateSchema,
+  paymentWithPurchasesSchema,
   productCreateSchema,
   packageInputSchema,
 } from "@/lib/validations";
@@ -73,13 +74,14 @@ export async function deleteSupplier(fd: FormData) {
 // --- Ödeme ---
 
 async function createPaymentImpl(fd: FormData) {
-  const data = paymentCreateSchema.parse({
+  const data = paymentWithPurchasesSchema.parse({
     supplierId: str(fd, "supplierId"),
     amount: tlToKurus(str(fd, "amount") ?? "0"),
     method: str(fd, "method"),
     note: str(fd, "note"),
+    purchaseIds: fd.getAll("purchaseIds"), // boşsa genel ödeme
   });
-  await prisma.payment.create({ data });
+  await createAllocatedPayment(data);
   revalidateAll();
 }
 

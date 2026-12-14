@@ -1,6 +1,7 @@
 import { prisma } from "@/lib/prisma";
 import { ok, changed, fail, handleError } from "@/lib/api";
-import { paymentCreateSchema } from "@/lib/validations";
+import { paymentWithPurchasesSchema } from "@/lib/validations";
+import { createAllocatedPayment } from "@/lib/payments";
 
 // GET /api/payments — (silinmemiş) ödemeler. ?supplierId=... ile filtrelenebilir.
 export async function GET(req: Request) {
@@ -17,17 +18,18 @@ export async function GET(req: Request) {
   }
 }
 
-// POST /api/payments — yeni ödeme (tutar kuruş cinsinden)
+// POST /api/payments — yeni ödeme (tutar kuruş cinsinden).
+// purchaseIds verilirse ödeme o alışlara ayrılır, verilmezse genel ödemedir.
 export async function POST(req: Request) {
   try {
-    const data = paymentCreateSchema.parse(await req.json());
+    const data = paymentWithPurchasesSchema.parse(await req.json());
 
     const supplier = await prisma.supplier.findFirst({
       where: { id: data.supplierId, deletedAt: null },
     });
     if (!supplier) return fail("Toptancı bulunamadı", 404);
 
-    const payment = await prisma.payment.create({ data });
+    const payment = await createAllocatedPayment(data);
     return changed(payment, 201);
   } catch (err) {
     return handleError(err);

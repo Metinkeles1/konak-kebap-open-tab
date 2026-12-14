@@ -75,8 +75,13 @@ export const paymentCreateSchema = z.object({
   note: z.string().optional(),
 });
 export const paymentUpdateSchema = paymentCreateSchema.partial();
+// Ödeme belirli alış(lar) için yapılıyorsa onların id'leri; boşsa genel ödeme.
+export const paymentWithPurchasesSchema = paymentCreateSchema.extend({
+  purchaseIds: z.array(z.string().min(1)).optional(),
+});
 
 export type SupplierCreate = z.infer<typeof supplierCreateSchema>;
 export type ProductCreate = z.infer<typeof productCreateSchema>;
 export type PurchaseCreate = z.infer<typeof purchaseCreateSchema>;
 export type PaymentCreate = z.infer<typeof paymentCreateSchema>;
+export type PaymentWithPurchases = z.infer<typeof paymentWithPurchasesSchema>;
