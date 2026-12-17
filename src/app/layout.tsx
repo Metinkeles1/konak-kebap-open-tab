@@ -52,7 +52,8 @@ export default function RootLayout({
         <div className="flex h-dvh flex-col pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)] lg:flex-row">
           <MobileTopBar />
           <Sidebar />
-          <main className="min-w-0 flex-1 overflow-y-auto overscroll-contain">
+          {/* relative: tek ekran sayfalar (AppScreen) bu alanı tam kaplar. */}
+          <main className="relative min-w-0 flex-1 overflow-y-auto overscroll-contain">
             <div className="stagger mx-auto w-full max-w-425 px-4 py-5 sm:px-8 sm:py-8 2xl:px-12">
               {children}
             </div>

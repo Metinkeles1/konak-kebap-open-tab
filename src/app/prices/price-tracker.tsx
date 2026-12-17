@@ -1,7 +1,8 @@
 "use client";
 
-import { useMemo, useState } from "react";
-import { formatKurus } from "@/lib/money";
+import { useCallback, useMemo, useState, type ReactNode } from "react";
+import Link from "next/link";
+import { formatKurus, formatKurusShort } from "@/lib/money";
 import { formatDate } from "@/lib/format";
 import {
   summarizeLine,
@@ -9,8 +10,10 @@ import {
   type LineSummary,
   type PriceLine,
 } from "@/lib/price-tracking";
-import { Card, Stat, EmptyState, inputClass } from "@/components/ui";
+import { EmptyState, inputClass } from "@/components/ui";
+import { Modal } from "@/components/modal";
 import { Sparkline, TrendDelta } from "@/components/charts";
+import { Segmented } from "@/components/segmented";
 
 const DAY = 24 * 60 * 60 * 1000;
 
@@ -46,38 +49,6 @@ const fmtSignedKurus = (k: number) =>
 const fmtPct = (pct: number) =>
   `${pct > 0 ? "+" : pct < 0 ? "−" : ""}%${Math.abs(pct).toLocaleString("tr-TR", { maximumFractionDigits: 1 })}`;
 
-// Seçili düğme stili — dönem ve yön seçicilerinde ortak.
-// Telefonda tam genişlik, eşit paylı düğmeler (başparmakla kolay); geniş ekranda içerik kadar.
-function Segmented<T extends string>({
-  options,
-  value,
-  onChange,
-}: {
-  options: readonly { id: T; label: string }[];
-  value: T;
-  onChange: (v: T) => void;
-}) {
-  return (
-    <div className="flex w-full gap-1 rounded-lg border border-line bg-surface-2 p-1 sm:inline-flex sm:w-auto">
-      {options.map((o) => (
-        <button
-          key={o.id}
-          type="button"
-          onClick={() => onChange(o.id)}
-          aria-pressed={value === o.id}
-          className={`flex-1 whitespace-nowrap rounded-md px-2 py-2 text-xs font-medium transition-colors sm:flex-none sm:px-3 sm:py-1.5 ${
-            value === o.id
-              ? "bg-surface text-ink shadow-sm ring-1 ring-line"
-              : "text-muted hover:text-ink"
-          }`}
-        >
-          {o.label}
-        </button>
-      ))}
-    </div>
-  );
-}
-
 // Fazla ödenen / indirim kazancı — işarete göre renkli.
 function ExtraCost({ kurus }: { kurus: number }) {
   if (kurus === 0) return <span className="text-muted">—</span>;
@@ -96,6 +67,8 @@ export function PriceTracker({ lines, now }: { lines: PriceLine[]; now: number }
   const [supplier, setSupplier] = useState<string>("");
   const [q, setQ] = useState("");
   const [openKey, setOpenKey] = useState<string | null>(null);
+  // "Kontrol et" çipi: yalnızca olası hatalı girişleri listele (yön filtresi yerine).
+  const [suspectOnly, setSuspectOnly] = useState(false);
 
   const days = PERIODS.find((p) => p.id === period)!.days;
   const since = days == null ? null : now - days * DAY;
@@ -174,8 +147,12 @@ export function PriceTracker({ lines, now }: { lines: PriceLine[]; now: number }
   const rows = useMemo(() => {
     const needle = lc(q);
     const list = changed.filter((s) => {
-      if (direction === "up" && s.pct <= 0) return false;
-      if (direction === "down" && s.pct >= 0) return false;
+      if (suspectOnly) {
+        if (!s.suspect) return false;
+      } else {
+        if (direction === "up" && s.pct <= 0) return false;
+        if (direction === "down" && s.pct >= 0) return false;
+      }
       if (supplier && (s.line.supplierId ?? NO_SUPPLIER) !== supplier) return false;
       if (
         needle &&
@@ -201,7 +178,11 @@ export function PriceTracker({ lines, now }: { lines: PriceLine[]; now: number }
           return byName(a, b);
       }
     });
-  }, [changed, direction, supplier, q, sort]);
+  }, [changed, direction, suspectOnly, supplier, q, sort]);
+
+  // Açık pencere: dönem/filtre değişse de aynı hattın güncel özeti gösterilir.
+  const openRow = openKey ? summaries.find((s) => s.line.key === openKey) ?? null : null;
+  const closeSheet = useCallback(() => setOpenKey(null), []);
 
   const periodLabel = days == null ? "tüm zamanlar" : `son ${PERIODS.find((p) => p.id === period)!.label}`;
 
@@ -218,186 +199,202 @@ export function PriceTracker({ lines, now }: { lines: PriceLine[]; now: number }
   }
 
   return (
-    <>
+    // Tek ekran: sayfa kaymaz; yalnızca kalem listesi (ve geniş ekranda toptancı
+    // paneli) kendi kutusunda kayar. Bkz. components/app-screen.tsx.
+    <div className="flex min-h-0 flex-1 flex-col gap-3 sm:gap-4">
       {/* Dönem seçimi */}
-      <div className="mb-5 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+      <div className="flex shrink-0 flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
         <Segmented options={PERIODS} value={period} onChange={setPeriod} />
-        <p className="text-xs text-muted">
+        <p className="hidden text-xs text-muted sm:block">
           {since != null ? `${formatDate(since)} → bugün` : "İlk kayıttan bugüne"} · aynı
           toptancının aynı birim fiyatı karşılaştırılır
         </p>
       </div>
 
-      {/* Özet */}
-      <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
-        <Stat
-          label="Zamlanan kalem"
+      {/* Özet — tek satır, küçük kutular (telefonda da 4'ü yan yana). */}
+      <div className="grid shrink-0 grid-cols-4 gap-2 sm:gap-3">
+        <MiniStat
+          label="Zamlanan"
           value={String(stats.upCount)}
-          tone={stats.upCount > 0 ? "debt" : "ink"}
+          tone={stats.upCount > 0 ? "text-debt" : "text-ink"}
           hint={`${stats.downCount} indirim · ${periodLabel}`}
         />
-        <Stat
-          label="Alışlara yansıyan zam"
+        <MiniStat
+          label="Yansıyan"
           value={stats.hasBuys ? fmtPct(stats.weightedPct) : "—"}
-          tone={stats.weightedPct > 0 ? "debt" : stats.weightedPct < 0 ? "credit" : "ink"}
+          tone={stats.weightedPct > 0 ? "text-debt" : stats.weightedPct < 0 ? "text-credit" : "text-ink"}
           hint={stats.hasBuys ? "Harcamaya göre ağırlıklı" : "Bu dönemde alış yok"}
         />
-        <Stat
+        <MiniStat
           label="Zam farkı"
-          value={fmtSignedKurus(stats.extra)}
-          tone={stats.extra > 0 ? "debt" : stats.extra < 0 ? "credit" : "ink"}
-          hint="Eski fiyatla alsaydın ödeyeceğine göre"
+          value={`${stats.extra > 0 ? "+" : stats.extra < 0 ? "−" : ""}${formatKurusShort(Math.abs(stats.extra))}`}
+          tone={stats.extra > 0 ? "text-debt" : stats.extra < 0 ? "text-credit" : "text-ink"}
+          hint={`${fmtSignedKurus(stats.extra)} · eski fiyata göre`}
         />
-        <Stat
-          label="En yüksek zam"
+        <MiniStat
+          label="En yüksek"
           value={stats.top ? fmtPct(stats.top.pct) : "—"}
-          tone={stats.top ? "ember" : "ink"}
-          hint={
-            stats.top ? (
-              <span className="block truncate">
-                {stats.top.line.productName} · {stats.top.line.packageName}
-              </span>
-            ) : (
-              "Zam yok"
-            )
-          }
+          tone={stats.top ? "text-ember" : "text-ink"}
+          hint={stats.top ? `${stats.top.line.productName} · ${stats.top.line.packageName}` : "Zam yok"}
         />
       </div>
 
-      {/* Şüpheli giriş uyarısı — telefonda yer kaplamasın diye tek satır özet;
-          ayrıntı dokununca açılır. */}
-      {stats.suspectCount > 0 && (
-        <details className="group mt-4 rounded-lg border border-ember/25 bg-ember-soft/60 px-4 py-2.5 text-xs text-ink-soft">
-          <summary className="cursor-pointer list-none">
-            <span className="font-semibold text-ember">⚠ {stats.suspectCount} kalem kontrol edilmeli</span>
-            <span className="text-muted"> — toplamlara katılmadı </span>
-            <span className="text-ember underline-offset-2 group-open:hidden">ayrıntı</span>
-          </summary>
-          <p className="mt-1.5">
-            Fiyat tek seferde %{SUSPECT_PCT}&apos;tan fazla değişmiş — büyük olasılıkla yanlış girilmiş (ör.
-            koli yerine adet fiyatı). Listede <span className="font-medium">“kontrol et”</span> ile
-            işaretli. Fiyatı Ürünler sayfasından düzeltebilirsin.
-          </p>
-        </details>
-      )}
+      <div className="flex min-h-0 flex-1 gap-4">
+        {/* Kalem listesi — kalan yüksekliği doldurur, içi kayar. */}
+        <section className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-card border border-line bg-surface shadow-card">
+          <div className="shrink-0 space-y-2.5 border-b border-line p-3 sm:p-4">
+            <div className="flex gap-2">
+              <div className="relative min-w-0 flex-1 sm:max-w-72">
+                <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted">
+                  ⌕
+                </span>
+                <input
+                  value={q}
+                  onChange={(e) => setQ(e.target.value)}
+                  placeholder="Ürün ara…"
+                  className={`${inputClass} pl-9`}
+                />
+              </div>
+              <select
+                value={sort}
+                onChange={(e) => setSort(e.target.value as SortId)}
+                className={`${inputClass} w-auto! max-w-40 shrink-0 truncate`}
+                aria-label="Sıralama"
+              >
+                {SORTS.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    ↕ {s.label}
+                  </option>
+                ))}
+              </select>
+              <select
+                value={supplier}
+                onChange={(e) => setSupplier(e.target.value)}
+                className={`${inputClass} hidden w-44! shrink-0 truncate md:block 2xl:hidden`}
+                aria-label="Toptancı"
+              >
+                <option value="">Tüm toptancılar</option>
+                {supplierOptions.map(([id, name]) => (
+                  <option key={id} value={id}>
+                    {name}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="no-scrollbar -mx-3 flex items-center gap-1.5 overflow-x-auto px-3 sm:-mx-4 sm:px-4">
+              {DIRECTIONS.map((d) => (
+                <Chip
+                  key={d.id}
+                  active={!suspectOnly && direction === d.id}
+                  onClick={() => {
+                    setSuspectOnly(false);
+                    setDirection(d.id);
+                  }}
+                >
+                  {d.label}
+                  <span className="nums ml-1 opacity-70">
+                    {d.id === "up" ? stats.upCount : d.id === "down" ? stats.downCount : changed.length}
+                  </span>
+                </Chip>
+              ))}
+              {stats.suspectCount > 0 && (
+                <Chip
+                  active={suspectOnly}
+                  onClick={() => setSuspectOnly(!suspectOnly)}
+                  className={suspectOnly ? "" : "border-ember/30! bg-ember-soft! text-ember!"}
+                  title={`Fiyatı tek seferde %${SUSPECT_PCT}'tan fazla değişmiş; büyük olasılıkla yanlış giriş (ör. koli yerine adet fiyatı). Toplamlara katılmadı.`}
+                >
+                  ⚠ Kontrol et <span className="nums ml-0.5">{stats.suspectCount}</span>
+                </Chip>
+              )}
+              {bySupplier.length > 0 && <span className="mx-1 h-5 w-px shrink-0 bg-line md:hidden" />}
+              {bySupplier.map((r) => (
+                <Chip
+                  key={r.id}
+                  active={supplier === r.id}
+                  onClick={() => setSupplier(supplier === r.id ? "" : r.id)}
+                  className="md:hidden"
+                >
+                  {r.name}
+                  {r.up > 0 && <span className="nums ml-1 text-debt">▲{r.up}</span>}
+                </Chip>
+              ))}
+            </div>
+          </div>
 
-      {/* Toptancı bazında */}
-      {/* Toptancı bazında — dokununca listeyi o toptancıya filtreler.
-          Telefonda yatay kaydırılan kompakt kartlar (eskiden toptancı başına ~100px'lik
-          satırlar listeyi ekranın çok altına itiyordu); geniş ekranda satır listesi. */}
-      {bySupplier.length > 0 && (
-        <Card title="Toptancı bazında · seçince liste filtrelenir" className="mt-6" bodyClassName="p-0">
-          <ul className="flex snap-x gap-2 overflow-x-auto overscroll-x-contain p-3 md:block md:divide-y md:divide-line md:overflow-visible md:p-0">
-            {bySupplier.map((r) => {
-              const active = supplier === r.id;
-              return (
-                <li key={r.id} className="w-44 shrink-0 snap-start md:w-auto">
-                  <button
-                    type="button"
-                    onClick={() => setSupplier(active ? "" : r.id)}
-                    aria-pressed={active}
-                    className={`flex h-full w-full flex-col gap-1.5 rounded-lg border px-3 py-2.5 text-left transition-colors hover:bg-surface-2 active:bg-surface-2 md:flex-row md:items-center md:justify-between md:gap-4 md:rounded-none md:border-0 md:px-5 md:py-3 ${
-                      active ? "border-ember/50 bg-ember-soft/60" : "border-line"
-                    }`}
-                  >
-                    <span className="min-w-0">
-                      <span className="block truncate text-sm font-medium text-ink">{r.name}</span>
-                      <span className="text-xs text-muted">
-                        {r.up} zam{r.down > 0 ? ` · ${r.down} indirim` : ""}
-                        {active ? " · filtre açık" : ""}
+          {rows.length === 0 ? (
+            <p className="px-5 py-12 text-center text-sm text-muted">
+              {changed.length === 0
+                ? `Bu dönemde (${periodLabel}) fiyatı değişen kalem yok.`
+                : "Bu filtreye uyan kalem yok."}
+            </p>
+          ) : (
+            <>
+              <div className="hidden shrink-0 grid-cols-[minmax(0,1fr)_170px_80px_110px] gap-4 border-b border-line px-5 py-2.5 text-[11px] uppercase tracking-wider text-muted md:grid lg:grid-cols-[minmax(0,1fr)_120px_190px_80px_120px]">
+                <span className="truncate">Ürün · toptancı · {rows.length} kalem</span>
+                <span className="hidden lg:block">Seyir</span>
+                <span className="text-right">Dönem başı → güncel</span>
+                <span className="text-right">Değişim</span>
+                <span className="text-right">Fazla ödenen</span>
+              </div>
+              <ul className="min-h-0 flex-1 divide-y divide-line overflow-y-auto overscroll-contain">
+                {rows.map((s) => (
+                  <PriceRow
+                    key={s.line.key}
+                    s={s}
+                    open={openKey === s.line.key}
+                    onToggle={() => setOpenKey(s.line.key)}
+                  />
+                ))}
+              </ul>
+            </>
+          )}
+        </section>
+
+        {/* Toptancı bazında — çok geniş ekranda sağ panel (dar ekranda açılır menü); dokununca listeyi filtreler. */}
+        {bySupplier.length > 0 && (
+          <aside className="hidden min-h-0 w-80 shrink-0 flex-col overflow-hidden rounded-card border border-line bg-surface shadow-card 2xl:flex">
+            <header className="shrink-0 border-b border-line px-5 py-3.5">
+              <h2 className="text-[13px] font-semibold tracking-tight text-ink">Toptancı bazında</h2>
+              <p className="mt-0.5 text-[11px] text-muted">Seçince liste o toptancıya filtrelenir</p>
+            </header>
+            <ul className="min-h-0 flex-1 divide-y divide-line overflow-y-auto overscroll-contain">
+              {bySupplier.map((r) => {
+                const active = supplier === r.id;
+                return (
+                  <li key={r.id}>
+                    <button
+                      type="button"
+                      onClick={() => setSupplier(active ? "" : r.id)}
+                      aria-pressed={active}
+                      className={`relative flex w-full items-center justify-between gap-3 px-5 py-3 text-left transition-colors hover:bg-surface-2 ${
+                        active ? "bg-ember-soft/50" : ""
+                      }`}
+                    >
+                      {active && <span className="absolute inset-y-2 left-0 w-0.75 rounded-r-full bg-ember" />}
+                      <span className="min-w-0">
+                        <span className="block truncate text-sm font-medium text-ink">{r.name}</span>
+                        <span className="text-xs text-muted">
+                          {r.up} zam{r.down > 0 ? ` · ${r.down} indirim` : ""} · ort.{" "}
+                          <span className={r.avgPct > 0 ? "text-debt" : r.avgPct < 0 ? "text-credit" : ""}>
+                            {fmtPct(r.avgPct)}
+                          </span>
+                        </span>
                       </span>
-                    </span>
-                    <span className="flex items-end justify-between gap-3 text-sm md:items-center md:gap-4">
-                      <span className="md:text-right">
-                        <span className="block text-[10px] uppercase tracking-wider text-muted">Ort.</span>
-                        <TrendDelta pct={r.avgPct} />
-                      </span>
-                      <span className="text-right md:w-28">
-                        <span className="block text-[10px] uppercase tracking-wider text-muted">Fazla ödenen</span>
+                      <span className="text-right text-sm">
                         <ExtraCost kurus={r.extra} />
                       </span>
-                    </span>
-                  </button>
-                </li>
-              );
-            })}
-          </ul>
-        </Card>
-      )}
-
-      {/* Kalem listesi */}
-      <section className="mt-6 rounded-card border border-line bg-surface shadow-card">
-        <div className="flex flex-col gap-3 border-b border-line p-4 lg:flex-row lg:items-center lg:justify-between">
-          <Segmented options={DIRECTIONS} value={direction} onChange={setDirection} />
-          <div className="grid grid-cols-2 gap-2 sm:flex sm:flex-row">
-            <div className="relative col-span-2 sm:w-56">
-              <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted">
-                ⌕
-              </span>
-              <input
-                value={q}
-                onChange={(e) => setQ(e.target.value)}
-                placeholder="Ürün ara…"
-                className={`${inputClass} pl-9`}
-              />
-            </div>
-            <select
-              value={supplier}
-              onChange={(e) => setSupplier(e.target.value)}
-              className={`${inputClass} min-w-0 truncate sm:w-44`}
-              aria-label="Toptancı"
-            >
-              <option value="">Tüm toptancılar</option>
-              {supplierOptions.map(([id, name]) => (
-                <option key={id} value={id}>
-                  {name}
-                </option>
-              ))}
-            </select>
-            <select
-              value={sort}
-              onChange={(e) => setSort(e.target.value as SortId)}
-              className={`${inputClass} min-w-0 truncate sm:w-40`}
-              aria-label="Sıralama"
-            >
-              {SORTS.map((s) => (
-                <option key={s.id} value={s.id}>
-                  ↕ {s.label}
-                </option>
-              ))}
-            </select>
-          </div>
-        </div>
-
-        {rows.length === 0 ? (
-          <p className="px-5 py-12 text-center text-sm text-muted">
-            {changed.length === 0
-              ? `Bu dönemde (${periodLabel}) fiyatı değişen kalem yok.`
-              : "Bu filtreye uyan kalem yok."}
-          </p>
-        ) : (
-          <>
-            <div className="hidden grid-cols-[minmax(0,1fr)_120px_190px_80px_120px] gap-4 border-b border-line px-5 py-2.5 text-[11px] uppercase tracking-wider text-muted md:grid">
-              <span>Ürün · toptancı</span>
-              <span>Seyir</span>
-              <span className="text-right">Dönem başı → güncel</span>
-              <span className="text-right">Değişim</span>
-              <span className="text-right">Fazla ödenen</span>
-            </div>
-            <ul className="divide-y divide-line">
-              {rows.map((s) => (
-                <PriceRow
-                  key={s.line.key}
-                  s={s}
-                  open={openKey === s.line.key}
-                  onToggle={() => setOpenKey(openKey === s.line.key ? null : s.line.key)}
-                />
-              ))}
+                    </button>
+                  </li>
+                );
+              })}
             </ul>
-          </>
+          </aside>
         )}
-      </section>
-    </>
+      </div>
+
+      {openRow && <PriceSheet s={openRow} periodLabel={periodLabel} onClose={closeSheet} />}
+    </div>
   );
 }
 
@@ -416,31 +413,35 @@ function PriceRow({
       <button
         type="button"
         onClick={onToggle}
-        aria-expanded={open}
-        className={`group grid w-full grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1.5 px-4 py-3 text-left transition-colors hover:bg-surface-2 active:bg-surface-2 md:gap-x-4 md:px-5 md:grid-cols-[minmax(0,1fr)_120px_190px_80px_120px] ${
+        aria-haspopup="dialog"
+        className={`group grid w-full grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1 px-4 py-2.5 md:py-3 text-left transition-colors hover:bg-surface-2 active:bg-surface-2 md:gap-x-4 md:px-5 md:grid-cols-[minmax(0,1fr)_170px_80px_110px] lg:grid-cols-[minmax(0,1fr)_120px_190px_80px_120px] ${
           open ? "bg-surface-2" : ""
         }`}
       >
         <span className="col-start-1 row-start-1 min-w-0 md:col-start-auto md:row-start-auto">
-          <span className="block text-sm font-medium text-ink group-hover:text-ember md:truncate">
-            {line.productName} <span className="font-normal text-muted">· {line.packageName}</span>
+          <span className="block truncate text-sm font-medium text-ink group-hover:text-ember">
+            {/* Uyarı adın başında: uzun adlar kırpılsa da görünür kalır. */}
             {s.suspect && (
               <span
                 title="Fiyat tek seferde çok büyük değişmiş; yanlış giriş olabilir. Toplamlara katılmadı."
-                className="ml-2 inline-block whitespace-nowrap rounded-full border border-ember/25 bg-ember-soft px-1.5 py-px align-middle text-[10px] font-medium text-ember"
+                className="mr-1.5 inline-block whitespace-nowrap rounded-full border border-ember/25 bg-ember-soft px-1.5 py-px align-middle text-[10px] font-medium text-ember"
               >
-                ⚠ kontrol et
+                ⚠<span className="hidden md:inline"> kontrol et</span>
               </span>
             )}
+            {line.productName} <span className="font-normal text-muted">· {line.packageName}</span>
           </span>
-          <span className="block text-xs text-muted md:truncate">
-            {line.supplierName ?? "Toptancı belirtilmemiş"} ·{" "}
-            <span className="nums">{s.changes.length}</span> değişim · son{" "}
-            <span className="nums">{s.lastChange ? formatDate(s.lastChange) : "—"}</span>
+          <span className="block truncate text-xs text-muted">
+            {line.supplierName ?? "Toptancı belirtilmemiş"}
+            <span className="hidden md:inline">
+              {" "}
+              · <span className="nums">{s.changes.length}</span> değişim
+            </span>{" "}
+            · son <span className="nums">{s.lastChange ? formatDate(s.lastChange) : "—"}</span>
           </span>
         </span>
 
-        <span className="hidden md:block">
+        <span className="hidden lg:block">
           <Sparkline points={s.series} tone={s.pct > 0 ? "debt" : "credit"} width={110} height={30} />
         </span>
 
@@ -465,48 +466,169 @@ function PriceRow({
         </span>
       </button>
 
-      {open && (
-        <div className="border-t border-line bg-surface-2/60 px-4 py-4 md:px-5">
+    </li>
+  );
+}
+
+// Liste başlığındaki yön / toptancı çipi.
+function Chip({
+  active,
+  onClick,
+  children,
+  className = "",
+  title,
+}: {
+  active: boolean;
+  onClick: () => void;
+  children: ReactNode;
+  className?: string;
+  title?: string;
+}) {
+  return (
+    <button
+      type="button"
+      title={title}
+      onClick={onClick}
+      aria-pressed={active}
+      className={`shrink-0 whitespace-nowrap rounded-full border px-3 py-1.5 text-xs font-medium transition-colors ${
+        active
+          ? "border-ink bg-ink text-surface"
+          : "border-line bg-surface text-ink-soft hover:border-line-strong active:bg-surface-2"
+      } ${className}`}
+    >
+      {children}
+    </button>
+  );
+}
+
+// Bir kalemin ayrıntısı — telefonda alttan açılan pencere, geniş ekranda ortada kart.
+function PriceSheet({
+  s,
+  periodLabel,
+  onClose,
+}: {
+  s: LineSummary;
+  periodLabel: string;
+  onClose: () => void;
+}) {
+  const { line } = s;
+  const tone = s.pct > 0 ? "text-debt" : s.pct < 0 ? "text-credit" : "text-ink";
+  return (
+    <Modal
+      onClose={onClose}
+      maxWidth="max-w-lg"
+      title={line.productName}
+      subtitle={
+        <>
+          {line.packageName} · {line.supplierName ?? "Toptancı belirtilmemiş"} · {periodLabel}
+        </>
+      }
+    >
+      <div className="space-y-5">
+        {/* Dönem başı → güncel */}
+        <div className="rounded-xl border border-line bg-surface p-4 shadow-card">
+          <div className="flex items-end justify-between gap-3">
+            <div>
+              <p className="text-[11px] uppercase tracking-wider text-muted">Güncel fiyat</p>
+              <p className="nums mt-1 font-display text-3xl font-semibold leading-none text-ink">
+                {formatKurus(s.currentPrice)}
+              </p>
+              <p className="nums mt-1.5 text-xs text-muted">
+                dönem başı {formatKurus(s.basePrice)}
+              </p>
+            </div>
+            <div className="text-right">
+              <p className={`nums font-display text-2xl font-semibold leading-none ${tone}`}>{fmtPct(s.pct)}</p>
+              <p className={`nums mt-1.5 text-xs ${tone}`}>{fmtSignedKurus(s.diff)}</p>
+            </div>
+          </div>
+          <div className="mt-4">
+            <Sparkline points={s.series} tone={s.pct > 0 ? "debt" : "credit"} width={400} height={56} fluid />
+          </div>
+          {s.suspect && (
+            <p className="mt-3 rounded-lg bg-ember-soft px-3 py-2 text-xs text-ember">
+              ⚠ Fiyat tek seferde %{SUSPECT_PCT}&apos;tan fazla değişmiş — yanlış giriş olabilir; toplamlara
+              katılmadı.
+            </p>
+          )}
+        </div>
+
+        <div>
           <p className="mb-2 text-[11px] font-medium uppercase tracking-wider text-muted">
-            Fiyat değişimleri
+            Fiyat değişimleri ({s.changes.length})
           </p>
-          <ol className="space-y-1.5">
+          <ol className="divide-y divide-line rounded-xl border border-line bg-surface">
             {[...s.changes].reverse().map((c, i) => (
-              <li
-                key={i}
-                className="flex flex-wrap items-center justify-between gap-x-4 gap-y-0.5 text-sm"
-              >
-                <span className="text-muted">
+              <li key={i} className="flex items-center justify-between gap-2 px-3.5 py-2.5 text-sm">
+                <span className="whitespace-nowrap text-xs text-muted sm:text-sm">
                   <span className="nums">{formatDate(c.t)}</span>
-                  <span className="ml-2 rounded-full border border-line bg-surface px-1.5 py-px text-[10px]">
+                  <span className="ml-2 rounded-full border border-line bg-surface-2 px-1.5 py-px text-[10px]">
                     {c.source === "PURCHASE" ? "alış" : "elle"}
                   </span>
                 </span>
-                <span className="flex items-center gap-3">
-                  <span className="nums text-muted">
-                    {formatKurus(c.from)} →{" "}
-                    <span className="font-medium text-ink">{formatKurus(c.to)}</span>
+                <span className="flex items-center gap-2">
+                  <span className="nums whitespace-nowrap text-xs text-muted sm:text-sm">
+                    {formatKurus(c.from)} → <span className="font-medium text-ink">{formatKurus(c.to)}</span>
                   </span>
-                  <span className="w-16 text-right">
+                  <span className="w-14 text-right">
                     <TrendDelta pct={c.pct} />
                   </span>
                 </span>
               </li>
             ))}
           </ol>
-          <p className="mt-3 border-t border-line pt-2.5 text-xs text-muted">
-            {s.spend > 0 ? (
-              <>
-                Bu dönemde bu kalemden <span className="nums font-medium text-ink">{formatKurus(s.spend)}</span>{" "}
-                alış yapıldı; dönem başı fiyatıyla <span className="nums">{formatKurus(s.baseCost)}</span>{" "}
-                tutardı.
-              </>
-            ) : (
-              "Bu dönemde bu kalemden alış yapılmadı (yalnızca fiyat güncellendi)."
-            )}
-          </p>
         </div>
-      )}
-    </li>
+
+        <p className="rounded-xl bg-surface-2 px-3.5 py-3 text-xs text-muted">
+          {s.spend > 0 ? (
+            <>
+              Bu dönemde bu kalemden <span className="nums font-medium text-ink">{formatKurus(s.spend)}</span>{" "}
+              alış yapıldı; dönem başı fiyatıyla <span className="nums">{formatKurus(s.baseCost)}</span> tutardı
+              {s.extraCost !== 0 && (
+                <>
+                  {" "}
+                  → <ExtraCost kurus={s.extraCost} />
+                </>
+              )}
+              .
+            </>
+          ) : (
+            "Bu dönemde bu kalemden alış yapılmadı (yalnızca fiyat güncellendi)."
+          )}
+        </p>
+
+        <Link
+          href={`/prices/urunler?urun=${line.productId}`}
+          className="flex w-full items-center justify-center gap-2 rounded-xl bg-ink px-4 py-3 text-sm font-medium text-surface transition-opacity hover:opacity-90"
+        >
+          Fiyat grafiğini aç · KDV hariç / dahil →
+        </Link>
+      </div>
+    </Modal>
+  );
+}
+
+// Küçük özet kutusu — tek ekran düzeninde dört tanesi telefonda da yan yana sığar.
+// Açıklama (hint) yalnızca geniş ekranda.
+function MiniStat({
+  label,
+  value,
+  tone,
+  hint,
+}: {
+  label: string;
+  value: string;
+  tone: string;
+  hint?: string;
+}) {
+  return (
+    <div className="min-w-0 rounded-xl border border-line bg-surface px-2.5 py-2 shadow-card sm:px-4 sm:py-3" title={hint}>
+      <p className="truncate text-[9.5px] font-medium uppercase tracking-wider text-muted sm:text-[11px]">{label}</p>
+      <p className={`nums mt-1 truncate font-display text-[15px] font-semibold leading-tight sm:text-2xl ${tone}`}>
+        {value}
+      </p>
+      {/* Açıklama yalnızca geniş VE yeterince uzun ekranda (kısa laptop ekranında listeye yer kalsın). */}
+      {hint && <p className="mt-1 hidden truncate text-xs text-muted sm:[@media(min-height:800px)]:block">{hint}</p>}
+    </div>
   );
 }

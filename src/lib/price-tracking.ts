@@ -74,8 +74,8 @@ export const SUSPECT_PCT = 60;
  *   yazılan fiyat zam/indirim gibi görünmesin). Gerçek bir zam ise yine
  *   yakalanır: düzeltme bir önceki fiyata göre değerlendirilir.
  */
-export function collapseEvents(rows: PriceEvent[]): PriceEvent[] {
-  const out: PriceEvent[] = [];
+export function collapseEvents<T extends PriceEvent>(rows: T[]): T[] {
+  const out: T[] = [];
   for (const r of rows) {
     const last = out[out.length - 1];
     if (last && last.price === r.price) continue;

@@ -13,14 +13,22 @@ export function PageHeader({
   title,
   subtitle,
   action,
+  compact = false,
 }: {
   title: string;
   subtitle?: string;
   action?: ReactNode;
+  /** Tek ekran sayfalar için: telefonda başlık/alt başlık gizlenir (alt sekme
+   *  çubuğu zaten sayfayı söylüyor), yalnızca `action` kalır; boşluk azalır. */
+  compact?: boolean;
 }) {
   return (
-    <div className="mb-6 flex flex-col gap-3 sm:mb-8 sm:flex-row sm:items-end sm:justify-between sm:gap-4">
-      <div>
+    <div
+      className={`flex shrink-0 flex-col gap-3 sm:flex-row sm:items-end sm:justify-between sm:gap-4 ${
+        compact ? "mb-3 sm:mb-5" : "mb-6 sm:mb-8"
+      }`}
+    >
+      <div className={compact ? "hidden sm:block" : undefined}>
         <h1 className="font-display text-[26px] font-semibold leading-tight tracking-[-0.02em] text-ink sm:text-[34px] sm:leading-none">
           {title}
         </h1>

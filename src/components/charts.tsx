@@ -80,11 +80,14 @@ export function Sparkline({
   width = 120,
   height = 36,
   tone = "ember",
+  fluid = false,
 }: {
   points: number[];
   width?: number;
   height?: number;
   tone?: "ember" | "debt" | "credit";
+  /** Kabın genişliğini doldur (width yalnızca oran için kullanılır). */
+  fluid?: boolean;
 }) {
   const stroke =
     tone === "debt"
@@ -122,7 +125,13 @@ export function Sparkline({
   const last = coords[coords.length - 1];
 
   return (
-    <svg width={width} height={height} className="overflow-visible">
+    <svg
+      width={fluid ? "100%" : width}
+      height={height}
+      viewBox={fluid ? `0 0 ${width} ${height}` : undefined}
+      preserveAspectRatio={fluid ? "none" : undefined}
+      className="overflow-visible"
+    >
       <polygon points={area} fill={stroke} opacity={0.08} />
       <polyline
         points={line}
@@ -131,8 +140,9 @@ export function Sparkline({
         strokeWidth={1.75}
         strokeLinecap="round"
         strokeLinejoin="round"
+        vectorEffect="non-scaling-stroke"
       />
-      <circle cx={last[0]} cy={last[1]} r={2.5} fill={stroke} />
+      {!fluid && <circle cx={last[0]} cy={last[1]} r={2.5} fill={stroke} />}
     </svg>
   );
 }

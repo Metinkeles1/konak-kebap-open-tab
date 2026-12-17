@@ -147,6 +147,14 @@
     content-visibility: auto;
     contain-intrinsic-size: auto 72px;
   }
+
+  /* Yatay kaydırılan şeritlerde (çipler, özet kartları) kaydırma çubuğu gizli. */
+  .no-scrollbar {
+    scrollbar-width: none;
+  }
+  .no-scrollbar::-webkit-scrollbar {
+    display: none;
+  }
 }
 
 /* Subtle staggered entrance for page content.

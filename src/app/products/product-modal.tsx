@@ -449,6 +449,12 @@ export function ProductModal({
             <span>
               {units.length} birim · {suppliers.length} toptancı
             </span>
+            <Link
+              href={`/prices/urunler?urun=${product.id}`}
+              className="ml-auto rounded-md px-2 py-1 text-xs font-medium text-ember transition-colors hover:bg-ember-soft"
+            >
+              Fiyat grafiği →
+            </Link>
           </div>
         </>
       }

@@ -36,3 +36,17 @@ const tryFormatter = new Intl.NumberFormat("tr-TR", {
 export function formatKurus(kurus: number): string {
   return tryFormatter.format(kurusToTl(kurus));
 }
+
+const tryShortFormatter = new Intl.NumberFormat("tr-TR", {
+  style: "currency",
+  currency: "TRY",
+  // İkisi de verilmeli: TRY'nin varsayılan en az hanesi 2; yalnızca max=0 vermek
+  // eski tarayıcılarda (eski Safari/Chrome) RangeError fırlatır.
+  minimumFractionDigits: 0,
+  maximumFractionDigits: 0,
+});
+
+/** kuruş -> "1.250 ₺" gibi kuruşsuz kısa biçim (grafik ekseni gibi dar yerler için). */
+export function formatKurusShort(kurus: number): string {
+  return tryShortFormatter.format(Math.round(kurusToTl(kurus)));
+}

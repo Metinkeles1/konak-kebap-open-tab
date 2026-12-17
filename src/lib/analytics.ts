@@ -9,6 +9,7 @@ import {
   type PriceLine,
 } from "@/lib/price-tracking";
 import type { SupplierBalance } from "@/lib/balance";
+import type { HistoryPoint, ProductHistory } from "@/lib/price-history";
 
 /** Panel üst kart metrikleri. */
 export async function getDashboardStats() {
@@ -388,4 +389,147 @@ export async function getPriceTracking(): Promise<{ lines: PriceLine[]; now: num
     lines: lines.map((l) => ({ ...l, buys: byKey.get(l.key) ?? [] })),
     now: Date.now(),
   };
+}
+
+/**
+ * Fiyat Takibi › Ürün grafikleri: her ürünün, her birimindeki, her toptancı
+ * fiyat hattı (KDV hariç fiyat + o fiyattaki KDV oranı).
+ *
+ * KDV oranı PriceHistory'de tutulmaz; şöyle bulunur:
+ * - alıştan gelen fiyat → aynı birim+toptancı+fiyattaki, aynı anda (±10 dk)
+ *   kaydedilmiş alış kaleminin DONDURULMUŞ oranı;
+ * - bulunamazsa (elle girilen fiyat) → o tarihe kadarki son alış kaleminin oranı;
+ * - o da yoksa → ürünün güncel oranı.
+ */
+export async function getProductPriceHistory(): Promise<{ products: ProductHistory[]; now: number }> {
+  const MATCH_MS = 10 * 60 * 1000;
+  const [products, history, items, suppliers] = await Promise.all([
+    prisma.product.findMany({
+      where: { deletedAt: null },
+      orderBy: { name: "asc" },
+      select: {
+        id: true,
+        name: true,
+        baseUnit: true,
+        vatRate: true,
+        packages: {
+          where: { deletedAt: null },
+          orderBy: { name: "asc" },
+          select: { id: true, name: true, quantityInBase: true },
+        },
+      },
+    }),
+    prisma.priceHistory.findMany({
+      orderBy: [{ effectiveDate: "asc" }, { createdAt: "asc" }],
+      select: {
+        productPackageId: true,
+        supplierId: true,
+        unitPrice: true,
+        effectiveDate: true,
+        source: true,
+      },
+    }),
+    prisma.purchaseItem.findMany({
+      where: { purchase: { deletedAt: null } },
+      select: {
+        productPackageId: true,
+        unitPrice: true,
+        vatRate: true,
+        purchase: { select: { supplierId: true, createdAt: true } },
+      },
+    }),
+    prisma.supplier.findMany({ select: { id: true, name: true } }),
+  ]);
+
+  const supplierName = new Map(suppliers.map((s) => [s.id, s.name]));
+
+  // Birim başına alış kalemleri (kayıt zamanına göre artan) — KDV oranı eşleştirme.
+  type Item = { t: number; supplierId: string; price: number; vat: number };
+  const itemsByPkg = new Map<string, Item[]>();
+  for (const it of items) {
+    const list = itemsByPkg.get(it.productPackageId) ?? [];
+    list.push({
+      t: it.purchase.createdAt.getTime(),
+      supplierId: it.purchase.supplierId,
+      price: it.unitPrice,
+      vat: it.vatRate,
+    });
+    itemsByPkg.set(it.productPackageId, list);
+  }
+  for (const list of itemsByPkg.values()) list.sort((a, b) => a.t - b.t);
+
+  const vatFor = (
+    pkgId: string,
+    supplierId: string | null,
+    price: number,
+    t: number,
+    source: string,
+    fallback: number,
+  ): number => {
+    const list = itemsByPkg.get(pkgId);
+    if (!list) return fallback;
+    if (source === "PURCHASE") {
+      const match = list.find(
+        (i) => i.supplierId === supplierId && i.price === price && Math.abs(i.t - t) <= MATCH_MS,
+      );
+      if (match) return match.vat;
+    }
+    let last: Item | null = null;
+    for (const i of list) {
+      if (i.t <= t + MATCH_MS) last = i;
+      else break;
+    }
+    return last ? last.vat : fallback;
+  };
+
+  // Birim × toptancı → ham noktalar.
+  const pkgVat = new Map<string, number>();
+  for (const p of products) for (const pkg of p.packages) pkgVat.set(pkg.id, p.vatRate);
+
+  // `price` = net; collapseEvents bu alana bakar.
+  type Row = HistoryPoint & { price: number };
+  const raw = new Map<string, Map<string, { supplierId: string | null; rows: Row[] }>>();
+  for (const h of history) {
+    const fallback = pkgVat.get(h.productPackageId);
+    if (fallback == null) continue; // silinmiş ürün/birim
+    const t = h.effectiveDate.getTime();
+    const byLine = raw.get(h.productPackageId) ?? new Map();
+    raw.set(h.productPackageId, byLine);
+    const lineKey = h.supplierId ?? "-";
+    const entry = byLine.get(lineKey) ?? { supplierId: h.supplierId, rows: [] };
+    byLine.set(lineKey, entry);
+    entry.rows.push({
+      t,
+      net: h.unitPrice,
+      price: h.unitPrice,
+      vat: vatFor(h.productPackageId, h.supplierId, h.unitPrice, t, h.source, fallback),
+      source: h.source,
+    });
+  }
+
+  const result = products.map((p) => ({
+    id: p.id,
+    name: p.name,
+    baseUnit: p.baseUnit,
+    vatRate: p.vatRate,
+    units: p.packages.map((pkg) => ({
+      id: pkg.id,
+      name: pkg.name,
+      quantityInBase: pkg.quantityInBase,
+      lines: [...(raw.get(pkg.id)?.entries() ?? [])]
+        .map(([key, e]) => ({
+          key: `${pkg.id}:${key}`,
+          supplierId: e.supplierId,
+          supplierName: e.supplierId ? (supplierName.get(e.supplierId) ?? null) : null,
+          // Yinelenen/düzeltilen fiyatlar birleştirilir (Fiyat Takibi ile aynı kural);
+          // istemciye gereksiz `price` alanı gönderilmez.
+          points: collapseEvents(e.rows).map(
+            ({ t, net, vat, source }) => ({ t, net, vat, source }),
+          ),
+        }))
+        .sort((a, b) => (a.supplierName ?? "").localeCompare(b.supplierName ?? "", "tr")),
+    })),
+  }));
+  // `now` sunucuda sabitlenir → grafiğin sağ ucu sunucu ve tarayıcıda aynı.
+  return { products: result, now: Date.now() };
 }
